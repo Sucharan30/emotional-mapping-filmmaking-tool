@@ -1,10 +1,11 @@
 """
-models.py — SQLAlchemy 2.0 ORM models.
+models.py — SQLAlchemy 2.0 ORM models for Emotional Mapping.
 
 Reconciled to match the actual Supabase database schema:
   - projects.id: UUID
   - scenes.id, shot_recommendations.id, knowledge_base.id: Integer (int4)
-  - personas.id, audience_feedback.id, experiment_responses.id: Integer (int4)
+  - personas.id, audience_feedback.id: Integer (int4)
+  - experiments.id, experiment_scenes.id, experiment_responses.id: Integer (int4)
   - ai_usage.id: UUID
 """
 
@@ -43,10 +44,9 @@ class Project(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
-    # Nullable so existing unassigned projects do not crash the ORM
     user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
-    type: Mapped[str] = mapped_column(Text, nullable=False)
+    type: Mapped[str] = mapped_column(Text, nullable=False, default="shot_design")
     description: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.now(), default=func.now()
@@ -64,6 +64,13 @@ class Project(Base):
         cascade="all, delete-orphan",
         order_by="Scene.created_at",
         lazy="selectin",
+    )
+    experiments: Mapped[list[Experiment]] = relationship(
+        "Experiment",
+        back_populates="project",
+        cascade="all, delete-orphan",
+        order_by="Experiment.created_at.desc()",
+        lazy="noload",
     )
 
 
@@ -107,6 +114,9 @@ class Scene(Base):
     production_budget: Mapped[str] = mapped_column(Text, nullable=False, default="medium")
     budget_notes: Mapped[Optional[str]] = mapped_column(Text)
     video_url: Mapped[Optional[str]] = mapped_column(Text)
+    video_storage_path: Mapped[Optional[str]] = mapped_column(Text)
+    video_processing_status: Mapped[str] = mapped_column(Text, nullable=False, default="none")
+    video_error_message: Mapped[Optional[str]] = mapped_column(Text)
     video_analysis: Mapped[Optional[Any]] = mapped_column(JSONB)
     experiment_group_id: Mapped[Optional[int]] = mapped_column(Integer)
     variant_label: Mapped[Optional[str]] = mapped_column(Text)
@@ -121,6 +131,25 @@ class Scene(Base):
         cascade="all, delete-orphan",
         order_by="ShotRecommendation.rank",
         lazy="selectin",
+    )
+    audience_feedback: Mapped[list[AudienceFeedback]] = relationship(
+        "AudienceFeedback",
+        back_populates="scene",
+        cascade="all, delete-orphan",
+        order_by="AudienceFeedback.created_at.desc()",
+        lazy="noload",
+    )
+    experiment_scenes: Mapped[list[ExperimentScene]] = relationship(
+        "ExperimentScene",
+        back_populates="scene",
+        cascade="all, delete-orphan",
+        lazy="noload",
+    )
+    experiment_responses: Mapped[list[ExperimentResponse]] = relationship(
+        "ExperimentResponse",
+        back_populates="scene",
+        cascade="all, delete-orphan",
+        lazy="noload",
     )
 
 
@@ -161,7 +190,7 @@ class AiUsage(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     feature: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[Optional[str]] = mapped_column(Text)
     input_tokens: Mapped[Optional[int]] = mapped_column(Integer)
@@ -175,7 +204,7 @@ class AiUsage(Base):
     )
 
 
-# ── Later-module models (Preserving existing tables) ──────────────────────────
+# ── Module 2: Personas ────────────────────────────────────────────────────────
 
 class Persona(Base):
     __tablename__ = "personas"
@@ -192,6 +221,14 @@ class Persona(Base):
         TIMESTAMP(timezone=True), server_default=func.now(), default=func.now()
     )
 
+    audience_feedback: Mapped[list[AudienceFeedback]] = relationship(
+        "AudienceFeedback",
+        back_populates="persona",
+        lazy="noload",
+    )
+
+
+# ── Module 2: Audience Feedback ───────────────────────────────────────────────
 
 class AudienceFeedback(Base):
     __tablename__ = "audience_feedback"
@@ -205,6 +242,7 @@ class AudienceFeedback(Base):
     persona_id: Mapped[Optional[int]] = mapped_column(
         Integer,
         ForeignKey("personas.id", ondelete="SET NULL"),
+        nullable=True,
     )
     empathy_score: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
     perceived_power_score: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
@@ -212,27 +250,111 @@ class AudienceFeedback(Base):
     emotional_intensity_score: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
     overall_interpretation: Mapped[Optional[str]] = mapped_column(Text)
     reasoning: Mapped[Optional[str]] = mapped_column(Text)
-    model_name: Mapped[Optional[str]] = mapped_column(Text)
+    model_name: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.now(), default=func.now()
     )
 
+    scene: Mapped[Scene] = relationship("Scene", back_populates="audience_feedback")
+    persona: Mapped[Optional[Persona]] = relationship("Persona", back_populates="audience_feedback", lazy="selectin")
 
-class ExperimentResponse(Base):
-    __tablename__ = "experiment_responses"
+
+# ── Module 3: Experiments ─────────────────────────────────────────────────────
+
+class Experiment(Base):
+    __tablename__ = "experiments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text)
+    hypothesis: Mapped[Optional[str]] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="draft")
+    public_code: Mapped[str] = mapped_column(Text, nullable=False, unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True),
+        server_default=func.now(),
+        default=func.now(),
+        onupdate=func.now(),
+    )
+
+    project: Mapped[Project] = relationship("Project", back_populates="experiments")
+    experiment_scenes: Mapped[list[ExperimentScene]] = relationship(
+        "ExperimentScene",
+        back_populates="experiment",
+        cascade="all, delete-orphan",
+        order_by="ExperimentScene.variant_label",
+        lazy="selectin",
+    )
+    experiment_responses: Mapped[list[ExperimentResponse]] = relationship(
+        "ExperimentResponse",
+        back_populates="experiment",
+        cascade="all, delete-orphan",
+        order_by="ExperimentResponse.submitted_at.desc()",
+        lazy="selectin",
+    )
+
+
+# ── Module 3: Experiment Scenes (A/B Junction) ────────────────────────────────
+
+class ExperimentScene(Base):
+    __tablename__ = "experiment_scenes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    experiment_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("experiments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     scene_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("scenes.id", ondelete="CASCADE"),
         nullable=False,
     )
-    participant_code: Mapped[str] = mapped_column(Text, nullable=False)
+    variant_label: Mapped[str] = mapped_column(Text, nullable=False, default="A")
+    notes: Mapped[Optional[str]] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now(), default=func.now()
+    )
+
+    experiment: Mapped[Experiment] = relationship("Experiment", back_populates="experiment_scenes")
+    scene: Mapped[Scene] = relationship("Scene", back_populates="experiment_scenes", lazy="selectin")
+
+
+# ── Module 3: Experiment Responses (Human Participant Data) ───────────────────
+
+class ExperimentResponse(Base):
+    __tablename__ = "experiment_responses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # Nullable so existing live records created prior to experiment linkage remain valid
+    experiment_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("experiments.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    scene_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("scenes.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    participant_code: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     empathy_rating: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
     perceived_power_rating: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
     blame_rating: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
     emotional_intensity_rating: Mapped[Optional[float]] = mapped_column(Numeric(3, 1))
-    notes: Mapped[Optional[str]] = mapped_column(Text)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     submitted_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), server_default=func.now(), default=func.now()
     )
+
+    experiment: Mapped[Experiment] = relationship("Experiment", back_populates="experiment_responses")
+    scene: Mapped[Scene] = relationship("Scene", back_populates="experiment_responses")

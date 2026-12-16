@@ -61,26 +61,29 @@ Run the following command from the project root:
 ```powershell
 pip install -r backend/requirements.txt
 ```
-*Success:* All packages (`fastapi`, `uvicorn`, `pydantic-settings`, `sqlalchemy`, `asyncpg`, `supabase`, `httpx`, `google-genai`, `pytest`, `pytest-asyncio`, `aiosqlite`) finish installing without build errors.
+*Success:* All packages (`fastapi`, `uvicorn`, `pydantic-settings`, `sqlalchemy`, `asyncpg`, `supabase`, `httpx`, `google-genai`, `pytest`, `pytest-asyncio`) finish installing without build errors.
 
 ---
 
 ## Step 3: Configure `.env` File
 
-1. Ensure you have a `.env` file at the project root (`d:\CreatED\Emotional Mapping Film Making tool\.env`).
+1. Ensure you have a `.env` file at the project root (or inside `backend/.env`).
 2. If starting fresh, copy `.env.example`:
    ```powershell
    Copy-Item .env.example .env
    ```
 3. Open `.env` in your editor and verify these exact settings:
+   - `AUTH_MODE`: `disabled` (local auth-free mode)
    - `DATABASE_URL`: Ensure you are using the **Transaction Pooler** (port `6543`), not the direct connection (port `5432`):
      ```env
      DATABASE_URL=postgresql://postgres.[YOUR-PROJECT-REF]:[YOUR-PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres
      ```
    - `SUPABASE_URL`: e.g. `https://xyzproject.supabase.co`
    - `SUPABASE_ANON_KEY`: Your Supabase anon public key
+   - `SUPABASE_SERVICE_KEY`: Your Supabase service-role secret key (backend only)
+   - `SUPABASE_STORAGE_BUCKET`: `scene-videos` (private bucket)
    - `GEMINI_API_KEY`: Your key from Google AI Studio (`https://aistudio.google.com/`)
-   - `GEMINI_MODEL`: `gemini-2.0-flash`
+   - `GEMINI_MODEL`: `gemini-3.5-flash`
    - `LLM_PROVIDER`: `gemini`
    - `LLM_THINKING_LEVEL`: `none`
    - `ALLOWED_ORIGINS`: `http://localhost:5173`

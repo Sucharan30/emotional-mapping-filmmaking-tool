@@ -30,7 +30,7 @@ CORE PRINCIPLES & GUIDELINES:
    - context_caveat: When this perspective might fail or what contextual risks (actor performance, lighting needs, editing friction) to watch out for.
    - production_complexity: level ("Low", "Medium", or "High") and reason.
    - budget_fit: level ("good_fit", "stretch", or "beyond_budget") and reason relative to the scene's stated budget.
-   - knowledge_base_ids: Array of string UUIDs matching entries in the provided KNOWLEDGE BASE CONTEXT.
+   - knowledge_base_ids: Array of integers (or numeric strings) matching the ID values shown in the provided KNOWLEDGE BASE CONTEXT.
 
 OUTPUT:
 You must output strictly valid JSON conforming to the schema.

@@ -6,6 +6,7 @@ Handles:
   - Validating output against a Pydantic schema using response_schema.
   - One automatic retry on validation failure with an appended
     correction prompt.
+  - Multimodal video analysis using Gemini Files / bytes.
   - Tracking tokens accurately from usage_metadata.
   - Handling rate limits, auth errors, and timeouts safely.
 
@@ -17,7 +18,10 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-from typing import Any, Dict, Tuple, Type
+import os
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple, Type
 
 from google import genai
 from google.genai import types
@@ -28,6 +32,23 @@ from config import settings
 from llm.base import LLMError, LLMProvider, LLMUsage, LLMValidationError, T
 
 logger = logging.getLogger(__name__)
+
+# Gemini inline payload limit is ~20MB; use Gemini Files API above 15MB raw bytes
+INLINE_VIDEO_LIMIT_BYTES = 15 * 1024 * 1024
+DEFAULT_FALLBACK_FLASH_MODELS = [
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+]
+
+
+def _mime_to_extension(mime_type: str) -> str:
+    lower = (mime_type or "").lower()
+    if "quicktime" in lower:
+        return ".mov"
+    if "m4v" in lower:
+        return ".m4v"
+    return ".mp4"
 
 
 def _to_gemini_schema(model_or_schema: Any) -> Dict[str, Any]:
@@ -94,7 +115,7 @@ def _to_gemini_schema(model_or_schema: Any) -> Dict[str, Any]:
 
 class GeminiProvider(LLMProvider):
     """
-    Implements LLMProvider using the google-genai SDK.
+    Implements LLMProvider using the official google-genai SDK.
     Always produces output matching the provided Pydantic schema.
     """
 
@@ -102,6 +123,7 @@ class GeminiProvider(LLMProvider):
         self._model = settings.gemini_model
         self._thinking_budget = settings.thinking_budget
         self._timeout_seconds = settings.llm_timeout_seconds
+        self._video_timeout_seconds = settings.video_processing_timeout_seconds
         self._client = genai.Client(
             api_key=settings.gemini_api_key,
             http_options={"timeout": float(self._timeout_seconds)},
@@ -115,7 +137,7 @@ class GeminiProvider(LLMProvider):
     ) -> Tuple[T, LLMUsage]:
         """
         Calls Gemini, requesting JSON matching `response_model`.
-        If the schema validation fails, retries once with the error detail.
+        If the schema validation fails, retries up to 3 times.
         """
         return await self._call_with_retry(
             system_prompt=system_prompt,
@@ -124,25 +146,266 @@ class GeminiProvider(LLMProvider):
             retries_left=3,
         )
 
-    def _discover_best_model(self) -> str:
+    def _mime_to_extension_path(self, mime_type: str) -> str:
+        return _mime_to_extension(mime_type)
+
+    async def _upload_and_wait_for_video_file(
+        self, video_bytes: bytes, mime_type: str
+    ) -> tuple[Any, str]:
         """
-        Dynamically queries Google GenAI for all models available to this API key
-        and picks the best supported Flash model.
+        Writes video bytes to a temporary file, uploads via Gemini Files API (`path=...`),
+        and polls until state becomes ACTIVE. Returns (remote_file, temp_path).
         """
+        suffix = _mime_to_extension(mime_type)
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix="em_gemini_", suffix=suffix)
+        try:
+            with os.fdopen(tmp_fd, "wb") as f:
+                f.write(video_bytes)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+        try:
+            uploaded = await asyncio.to_thread(
+                self._client.files.upload,
+                path=tmp_path,
+                config={"mime_type": mime_type},
+            )
+            deadline = time.monotonic() + float(self._video_timeout_seconds)
+            while True:
+                state = getattr(uploaded, "state", None)
+                state_name = getattr(state, "name", str(state or "")).upper()
+                if state_name == "ACTIVE" or state_name == "":
+                    return uploaded, tmp_path
+                if state_name == "FAILED":
+                    err_info = getattr(uploaded, "error", None)
+                    raise LLMError(
+                        f"Gemini rejected or failed to process video file: {err_info or 'FAILED'}"
+                    )
+                if time.monotonic() >= deadline:
+                    raise LLMError(
+                        "Timed out waiting for Gemini Files API to process the uploaded video."
+                    )
+                await asyncio.sleep(2)
+                uploaded = await asyncio.to_thread(
+                    self._client.files.get, name=uploaded.name
+                )
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+    async def _cleanup_gemini_file(
+        self, remote_file: Optional[Any], tmp_path: Optional[str]
+    ) -> None:
+        if remote_file is not None and getattr(remote_file, "name", None):
+            try:
+                await asyncio.to_thread(
+                    self._client.files.delete, name=remote_file.name
+                )
+            except Exception as cleanup_err:
+                logger.debug("Ignoring Gemini remote file delete failure: %s", cleanup_err)
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    async def analyze_video(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        video_bytes: bytes,
+        mime_type: str,
+        response_model: Type[T],
+    ) -> Tuple[T, LLMUsage]:
+        """
+        Multimodal video analysis using Google Gemini.
+        - Clips <= 15 MB use inline `types.Part.from_bytes`.
+        - Larger clips (or inline payload errors) automatically use the Gemini Files API
+          with temporary local file upload and ACTIVE-state polling.
+        """
+        if not video_bytes or video_bytes == b"SIMULATED_VIDEO_DATA":
+            raise LLMError(
+                "Actual uploaded video bytes are required for Gemini multimodal analysis."
+            )
+
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            response_mime_type="application/json",
+            response_schema=_to_gemini_schema(response_model),
+            temperature=0.4,
+        )
+
+        use_files_api = len(video_bytes) > INLINE_VIDEO_LIMIT_BYTES
+        remote_file: Optional[Any] = None
+        tmp_path: Optional[str] = None
+        tried_models: Set[str] = set()
+
+        try:
+            if use_files_api:
+                logger.info(
+                    "Video size %.2f MB exceeds inline threshold; uploading via Gemini Files API.",
+                    len(video_bytes) / (1024 * 1024),
+                )
+                remote_file, tmp_path = await self._upload_and_wait_for_video_file(
+                    video_bytes, mime_type
+                )
+                contents: List[Any] = [remote_file, user_prompt]
+            else:
+                if hasattr(types.Part, "from_bytes"):
+                    part = types.Part.from_bytes(data=video_bytes, mime_type=mime_type)
+                else:
+                    part = {"inline_data": {"data": video_bytes, "mime_type": mime_type}}
+                contents = [part, user_prompt]
+
+            response = None
+            last_exc: Optional[Exception] = None
+            for attempt in range(4):
+                current_model = self._model
+                tried_models.add(current_model)
+                try:
+                    response = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self._client.models.generate_content,
+                            model=current_model,
+                            contents=contents,
+                            config=config,
+                        ),
+                        timeout=float(self._video_timeout_seconds),
+                    )
+                    break
+                except asyncio.TimeoutError as exc:
+                    last_exc = exc
+                    logger.error(
+                        "Gemini video analysis timed out after %s seconds with model %s",
+                        self._video_timeout_seconds,
+                        current_model,
+                    )
+                    next_model = await asyncio.to_thread(
+                        self._discover_best_model, tried_models
+                    )
+                    if next_model and next_model not in tried_models and attempt < 3:
+                        self._model = next_model
+                        continue
+                    raise LLMError(
+                        "Video analysis timed out. The video file may be too large or complex."
+                    ) from exc
+                except APIError as exc:
+                    last_exc = exc
+                    code = getattr(exc, "code", None)
+                    err_str = str(exc).lower()
+                    logger.error("Gemini API error during video analysis: %s", exc)
+
+                    # Upgrade to Gemini Files API if inline payload exceeds API limit
+                    if (
+                        not use_files_api
+                        and ("size" in err_str or "too large" in err_str or "payload" in err_str or code == 413)
+                    ):
+                        logger.warning("Inline video payload rejected for size; switching to Gemini Files API.")
+                        use_files_api = True
+                        remote_file, tmp_path = await self._upload_and_wait_for_video_file(
+                            video_bytes, mime_type
+                        )
+                        contents = [remote_file, user_prompt]
+                        continue
+
+                    if code in (404, 503) or "not_found" in err_str or "unavailable" in err_str:
+                        next_model = await asyncio.to_thread(
+                            self._discover_best_model, tried_models
+                        )
+                        if next_model and next_model not in tried_models and attempt < 3:
+                            logger.info(
+                                "Retrying video analysis with fallback model: %s", next_model
+                            )
+                            self._model = next_model
+                            await asyncio.sleep(1)
+                            continue
+                        raise LLMError(
+                            "The Gemini AI service is temporarily unavailable or under high demand. Please try again shortly."
+                        ) from exc
+
+                    if code == 429 or "quota" in err_str or "resource_exhausted" in err_str:
+                        raise LLMError("AI rate limit or quota exceeded. Please try again later.") from exc
+                    if (
+                        code in (401, 403)
+                        or "unauthenticated" in err_str
+                        or "permission" in err_str
+                        or "api key" in err_str
+                        or "api_key" in err_str
+                    ):
+                        raise LLMError("Invalid or unauthorized Gemini API key. Check GEMINI_API_KEY in .env.") from exc
+                    if "unsupported" in err_str or "mime" in err_str or "invalid argument" in err_str:
+                        raise LLMError("Unsupported or unreadable video format for Gemini analysis.") from exc
+
+                    raise LLMError(
+                        f"Video analysis failed: {exc.message if hasattr(exc, 'message') else str(exc)}"
+                    ) from exc
+                except Exception as exc:
+                    if isinstance(exc, (LLMError, LLMValidationError)):
+                        raise
+                    logger.error("Unexpected error in Gemini video analysis: %s", exc)
+                    raise LLMError(
+                        "An unexpected error occurred during multimodal video analysis."
+                    ) from exc
+
+            if response is None:
+                raise LLMError(f"Video analysis failed after retries: {last_exc}")
+
+            raw_text = getattr(response, "text", None)
+            if not raw_text or not raw_text.strip():
+                raise LLMValidationError("The AI service returned an empty video analysis.")
+
+            usage = LLMUsage(input_tokens=0, output_tokens=0, model=self._model)
+            if hasattr(response, "usage_metadata") and response.usage_metadata is not None:
+                usage.input_tokens = getattr(response.usage_metadata, "prompt_token_count", 0) or 0
+                usage.output_tokens = getattr(response.usage_metadata, "candidates_token_count", 0) or 0
+
+            try:
+                parsed = response_model.model_validate_json(raw_text)
+                return parsed, usage
+            except ValidationError as val_err:
+                logger.error("Failed to validate video analysis against schema: %s", val_err)
+                raise LLMValidationError(
+                    "Video analysis output could not be validated against expected schema."
+                ) from val_err
+        finally:
+            await self._cleanup_gemini_file(remote_file, tmp_path)
+
+    def _discover_best_model(self, tried_models: Optional[Set[str]] = None) -> str:
+        """
+        Finds the best alternative Gemini Flash model not yet tried.
+        First attempts live `models.list()`, falling back to curated active models
+        when `models.list()` is unavailable (e.g. HTTP 501 UNIMPLEMENTED on scoped keys).
+        """
+        tried = tried_models or set()
         try:
             available = []
             for m in self._client.models.list():
                 name = m.name.replace("models/", "")
                 available.append(name)
             logger.info("Available Gemini models for your API key: %s", available)
-            # Find first flash model or first supported model
             for candidate in available:
-                if "flash" in candidate.lower() and "embed" not in candidate.lower():
+                if (
+                    "flash" in candidate.lower()
+                    and "embed" not in candidate.lower()
+                    and candidate not in tried
+                ):
                     return candidate
-            if available:
-                return available[0]
+            for candidate in available:
+                if candidate not in tried:
+                    return candidate
         except Exception as e:
-            logger.warning("Could not automatically list models: %s", e)
+            logger.warning("Could not list Gemini models automatically (%s); using curated fallbacks.", e)
+
+        for fallback in DEFAULT_FALLBACK_FLASH_MODELS:
+            if fallback not in tried:
+                return fallback
         return self._model
 
     async def _call_with_retry(
@@ -151,7 +414,10 @@ class GeminiProvider(LLMProvider):
         user_prompt: str,
         response_model: Type[T],
         retries_left: int,
+        tried_models: Optional[Set[str]] = None,
     ) -> Tuple[T, LLMUsage]:
+        tried = set(tried_models or set())
+        tried.add(self._model)
         config_kwargs = {
             "system_instruction": system_prompt,
             "response_mime_type": "application/json",
@@ -190,16 +456,17 @@ class GeminiProvider(LLMProvider):
                 retries_left,
             )
             if retries_left > 0:
-                discovered = await asyncio.to_thread(self._discover_best_model)
+                discovered = await asyncio.to_thread(self._discover_best_model, tried)
                 if discovered and discovered != self._model:
                     self._model = discovered
                     logger.info("Switching to discovered model: %s", self._model)
-                await asyncio.sleep(2)
+                await asyncio.sleep(1)
                 return await self._call_with_retry(
                     system_prompt,
                     user_prompt,
                     response_model,
                     retries_left - 1,
+                    tried,
                 )
             raise LLMError("The AI service request timed out. Please try again.")
         except APIError as exc:
@@ -207,25 +474,31 @@ class GeminiProvider(LLMProvider):
             err_str = str(exc).lower()
             code = getattr(exc, "code", None)
 
-            # Auto-handle model deprecation / 404 or 503 high demand with auto-discovery
+            # Auto-handle model deprecation / 404 or 503 high demand with fallback discovery
             if code in (404, 503) or "not_found" in err_str or "unavailable" in err_str:
                 if retries_left > 0:
-                    discovered = await asyncio.to_thread(self._discover_best_model)
+                    discovered = await asyncio.to_thread(self._discover_best_model, tried)
                     if discovered and discovered != self._model:
                         self._model = discovered
                         logger.info("Switching to discovered model: %s", self._model)
-                    delay = 3
+                    delay = 1
                     logger.warning("Retrying with model %s in %ds...", self._model, delay)
                     await asyncio.sleep(delay)
                     return await self._call_with_retry(
-                        system_prompt, user_prompt, response_model, retries_left - 1
+                        system_prompt, user_prompt, response_model, retries_left - 1, tried
                     )
                 raise LLMError("The AI service is currently unavailable or high demand. Please try again later.")
 
             if code == 429 or "quota" in err_str or "resource_exhausted" in err_str:
                 raise LLMError("AI rate limit or quota exceeded. Please try again later.")
-            if code in (401, 403) or "unauthenticated" in err_str or "permission" in err_str:
-                raise LLMError("AI service authentication failed. Check your Gemini API key.")
+            if (
+                code in (401, 403)
+                or "unauthenticated" in err_str
+                or "permission" in err_str
+                or "api key" in err_str
+                or "api_key" in err_str
+            ):
+                raise LLMError("Invalid or unauthorized Gemini API key. Check GEMINI_API_KEY in .env.")
             raise LLMError("The AI service is currently unavailable.")
         except Exception as exc:
             if isinstance(exc, (LLMError, LLMValidationError)):

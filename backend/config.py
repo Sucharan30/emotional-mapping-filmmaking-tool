@@ -25,8 +25,8 @@ class Settings(BaseSettings):
     # ── Environment & Auth Mode ─────────────────────────────
     env: str = Field("development", description="development | staging | production")
     auth_mode: str = Field(
-        "dev",
-        description="Auth mode: 'dev' (bypasses auth with default dev user) or 'supabase' (enforces JWT)",
+        "disabled",
+        description="Auth mode: 'disabled' (no authentication; default for local studio) or 'supabase' (enforces JWT)",
     )
 
     # ── Database ─────────────────────────────────────────────
@@ -61,22 +61,41 @@ class Settings(BaseSettings):
         description="Supabase service role key (used for storage; optional now)",
     )
 
+    # Storage Bucket for scene video uploads
+    supabase_storage_bucket: str = Field(
+        "scene-videos",
+        validation_alias=AliasChoices("SUPABASE_STORAGE_BUCKET", "STORAGE_BUCKET"),
+        description="Supabase Storage bucket name for video clips",
+    )
+
+    # Video Upload Limits
+    max_video_size_mb: int = Field(
+        100,
+        validation_alias=AliasChoices("MAX_VIDEO_SIZE_MB", "MAX_VIDEO_MB"),
+        description="Maximum allowed video file upload size in megabytes",
+    )
+
     # ── LLM ──────────────────────────────────────────────────
-    llm_provider: str = Field("gemini", description="LLM provider: gemini")
+    llm_provider: str = Field("gemini", description="LLM provider: gemini | mock")
 
     gemini_api_key: str = Field(
         "dummy-gemini-key",
         description="Google Gemini API key from https://aistudio.google.com/",
     )
 
-    # Default to 'gemini-3.8-flash' (or other GA flash model).
+    # Default to 'gemini-3.5-flash' (verified active GA flash model).
     # Configurable via GEMINI_MODEL in .env.
     gemini_model: str = Field(
-        "gemini-3.8-flash",
-        description="Gemini model name (e.g. gemini-3.8-flash, gemini-2.5-flash, gemini-1.5-flash)",
+        "gemini-3.5-flash",
+        description="Gemini model name (e.g. gemini-3.5-flash, gemini-3.8-flash)",
     )
 
     llm_timeout_seconds: int = Field(120, description="LLM request timeout in seconds")
+
+    video_processing_timeout_seconds: int = Field(
+        180,
+        description="Timeout in seconds for multimodal video analysis requests",
+    )
 
     # Controls the thinking budget for Gemini 2.0+ models supporting thinking.
     # Values: none (0), low (1024), medium (8192), high (24576)
@@ -102,10 +121,16 @@ class Settings(BaseSettings):
 
     @property
     def allowed_origins_list(self) -> List[str]:
-        """Parse comma-separated origins. Always includes localhost:5173."""
+        """Parse comma-separated origins. Always includes local Vite & preview origins."""
         origins = [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
-        if "http://localhost:5173" not in origins:
-            origins.append("http://localhost:5173")
+        for local_origin in (
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:4173",
+        ):
+            if local_origin not in origins:
+                origins.append(local_origin)
         return origins
 
     @property
@@ -131,6 +156,11 @@ class Settings(BaseSettings):
             "high": 24576,
         }
         return mapping.get(self.llm_thinking_level.lower(), 0)
+
+    @property
+    def max_video_size_bytes(self) -> int:
+        """Maximum video size converted to bytes."""
+        return self.max_video_size_mb * 1024 * 1024
 
     # ── Validators ────────────────────────────────────────────
 

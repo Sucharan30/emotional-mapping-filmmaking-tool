@@ -1,3 +1,7 @@
+-- [DEPRECATED] DO NOT RUN THIS FILE FOR NEW OR REBUILT SETUPS.
+-- Superseded by the single canonical setup script:
+--   backend/supabase/EMOTIONAL_MAPPING_SETUP.sql
+
 -- =============================================================
 -- 003_seed_knowledge_base.sql
 -- Seed data for the knowledge base (~20 entries).

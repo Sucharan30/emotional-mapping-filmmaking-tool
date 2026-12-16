@@ -12,7 +12,7 @@ No changes needed in services or routers.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Generic, Tuple, Type, TypeVar
 
 from pydantic import BaseModel
@@ -83,5 +83,29 @@ class LLMProvider(ABC):
         Raises:
             LLMError:           Timeout, quota, or network failure.
             LLMValidationError: Could not produce valid output after retry.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def analyze_video(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        video_bytes: bytes,
+        mime_type: str,
+        response_model: Type[T],
+    ) -> Tuple[T, LLMUsage]:
+        """
+        Analyze a video clip using multimodal capabilities and return a structured response.
+
+        Args:
+            system_prompt:  Role and analysis constraints.
+            user_prompt:    Contextual scene instructions.
+            video_bytes:    Raw binary bytes of the video file.
+            mime_type:      MIME type (e.g. 'video/mp4', 'video/quicktime').
+            response_model: Pydantic model for structured analysis output.
+
+        Returns:
+            (parsed_instance, usage)
         """
         raise NotImplementedError

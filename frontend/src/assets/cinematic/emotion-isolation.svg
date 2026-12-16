@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">
+  <defs>
+    <radialGradient id="isoGlow" cx="72%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#d4af37" stop-opacity="0.28"/>
+      <stop offset="48%" stop-color="#2a2419" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#0b0b0d"/>
+    </radialGradient>
+    <linearGradient id="isoFloor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#17161a"/>
+      <stop offset="100%" stop-color="#09090b"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="500" fill="url(#isoGlow)"/>
+  <path d="M0 355 L800 355 L800 500 L0 500 Z" fill="url(#isoFloor)"/>
+  <line x1="120" y1="60" x2="120" y2="355" stroke="#d4af37" stroke-opacity="0.14" stroke-width="1"/>
+  <line x1="680" y1="60" x2="680" y2="355" stroke="#d4af37" stroke-opacity="0.14" stroke-width="1"/>
+  <rect x="520" y="130" width="90" height="225" fill="#121114" stroke="#d4af37" stroke-opacity="0.25"/>
+  <ellipse cx="565" cy="215" rx="18" ry="22" fill="#0e0d0f"/>
+  <path d="M540 355 C542 260 588 260 590 355 Z" fill="#0e0d0f"/>
+  <ellipse cx="565" cy="356" rx="95" ry="12" fill="#d4af37" fill-opacity="0.12"/>
+  <rect x="44" y="42" width="712" height="416" fill="none" stroke="#d4af37" stroke-opacity="0.2" stroke-dasharray="6 8"/>
+</svg>

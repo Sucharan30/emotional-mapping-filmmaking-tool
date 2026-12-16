@@ -1,3 +1,7 @@
+-- [DEPRECATED] DO NOT RUN THIS FILE FOR NEW OR REBUILT SETUPS.
+-- Superseded by the single canonical setup script:
+--   backend/supabase/EMOTIONAL_MAPPING_SETUP.sql
+
 -- =============================================================
 -- 001_foundation.sql
 -- Foundation tables: projects, knowledge_base, scenes,

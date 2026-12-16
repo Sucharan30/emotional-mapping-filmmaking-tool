@@ -10,7 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth import AuthUser, get_current_user
+from auth import AuthUser, get_optional_user
 from constants import EMOTIONS, KB_CATEGORIES, KB_REVIEW_STATUS
 from db import get_db
 from schemas import KnowledgeBaseListResponse, KnowledgeBaseResponse
@@ -26,12 +26,11 @@ async def list_knowledge_base(
     review_status: Optional[str] = Query(None, description=f"Filter by review status: {KB_REVIEW_STATUS}"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     List cinematography techniques from the knowledge base with optional filters.
-    Requires authentication.
     """
     if category is not None and category not in KB_CATEGORIES:
         raise HTTPException(
@@ -76,7 +75,7 @@ async def list_knowledge_base(
 @router.get("/{kb_id}", response_model=KnowledgeBaseResponse)
 async def get_knowledge_base_item(
     kb_id: int,
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """

@@ -25,4 +25,7 @@ async def get_options():
         project_types=constants.PROJECT_TYPES,
         kb_categories=constants.KB_CATEGORIES,
         kb_review_status=constants.KB_REVIEW_STATUS,
+        film_familiarity_options=constants.FILM_FAMILIARITY_OPTIONS,
+        video_processing_statuses=constants.VIDEO_PROCESSING_STATUSES,
+        experiment_statuses=constants.EXPERIMENT_STATUSES,
     )

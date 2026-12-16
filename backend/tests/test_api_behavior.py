@@ -67,3 +67,44 @@ async def test_cors_preflight(async_client: AsyncClient):
     )
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+@pytest.mark.asyncio
+async def test_cors_preflight_127_0_0_1(async_client: AsyncClient):
+    """CORS preflight also allows http://127.0.0.1:5173 for local Vite dev."""
+    response = await async_client.options(
+        "/api/v1/projects",
+        headers={
+            "Origin": "http://127.0.0.1:5173",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+
+@pytest.mark.asyncio
+async def test_sqlalchemy_undefined_table_returns_clean_json_without_traceback(
+    async_client: AsyncClient, mock_db_session
+):
+    """Database schema mismatches return structured JSON error with CORS instead of raw traceback."""
+    from unittest.mock import AsyncMock
+    from sqlalchemy.exc import ProgrammingError
+
+    err = ProgrammingError(
+        "SELECT * FROM experiments",
+        {},
+        Exception('relation "experiments" does not exist'),
+    )
+    mock_db_session.execute = AsyncMock(side_effect=err)
+
+    response = await async_client.get(
+        "/api/v1/projects",
+        headers={"Origin": "http://127.0.0.1:5173"},
+    )
+    assert response.status_code == 500
+    assert response.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+    data = response.json()
+    assert data["error"]["code"] == "schema_migration_required"
+    assert "traceback" not in response.text.lower()
+    assert "EMOTIONAL_MAPPING_SETUP.sql" in data["error"]["message"]

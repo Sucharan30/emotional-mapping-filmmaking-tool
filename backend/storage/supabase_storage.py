@@ -34,8 +34,8 @@ class SupabaseStorageProvider(StorageProvider):
         # Prefer service_key if available.
         key = settings.supabase_service_key or settings.supabase_anon_key
         
-        # Setting a reasonable timeout
-        opts = ClientOptions(postgrest_client_timeout=10, storage_client_timeout=10)
+        # Setting a reasonable timeout (120s for larger video uploads/downloads)
+        opts = ClientOptions(postgrest_client_timeout=15, storage_client_timeout=120)
         self._client: Client = create_client(settings.supabase_url, key, options=opts)
 
     async def upload_file(
@@ -59,12 +59,18 @@ class SupabaseStorageProvider(StorageProvider):
             except Exception as exc:
                 # The python SDK sometimes raises string exceptions or generic exceptions
                 logger.error("Supabase upload failed: %s", exc)
+                if "bucket not found" in str(exc).lower():
+                    raise StorageError(
+                        f"Private storage bucket '{bucket}' was not found in Supabase Storage. "
+                        f"Create a Private bucket named '{bucket}' in Supabase Dashboard -> Storage."
+                    )
                 raise StorageError(f"Upload failed: {exc}")
 
         # Run sync SDK method in a thread pool to avoid blocking the event loop
         await asyncio.to_thread(_upload)
         
-        return self.get_public_url(bucket, path)
+        # Generate an immediate short-lived signed URL for private bucket playback
+        return await self.create_signed_url(bucket, path, expires_in=3600)
 
     async def delete_file(self, bucket: str, path: str) -> None:
         """Deletes a file from Supabase Storage."""
@@ -81,3 +87,53 @@ class SupabaseStorageProvider(StorageProvider):
         """Returns the public URL for a given path."""
         # This is a local string operation, no network call needed
         return self._client.storage.from_(bucket).get_public_url(path)
+
+    async def download_file(self, bucket: str, path: str) -> bytes:
+        """Downloads raw file bytes from Supabase Storage."""
+        def _download() -> bytes:
+            try:
+                data = self._client.storage.from_(bucket).download(path)
+                if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
+                    raise StorageError("Downloaded video content from storage is empty.")
+                return bytes(data)
+            except StorageError:
+                raise
+            except Exception as exc:
+                logger.error("Supabase download failed: %s", exc)
+                if "bucket not found" in str(exc).lower():
+                    raise StorageError(
+                        f"Private storage bucket '{bucket}' was not found in Supabase Storage. "
+                        f"Create a Private bucket named '{bucket}' in Supabase Dashboard -> Storage."
+                    )
+                raise StorageError(f"Download failed: {exc}")
+
+        return await asyncio.to_thread(_download)
+
+    async def create_signed_url(self, bucket: str, path: str, expires_in: int = 3600) -> str:
+        """Generates a secure time-limited signed URL for private bucket access."""
+        def _sign() -> str:
+            try:
+                res = self._client.storage.from_(bucket).create_signed_url(path, expires_in)
+                signed = None
+                if isinstance(res, dict):
+                    signed = res.get("signedURL") or res.get("signedUrl")
+                elif hasattr(res, "signed_url"):
+                    signed = getattr(res, "signed_url")
+                elif isinstance(res, str):
+                    signed = res
+                if not signed:
+                    raise StorageError("Supabase returned an empty signed URL.")
+                # Normalize relative signed paths returned by some storage3 versions
+                base_url = settings.supabase_url.rstrip("/")
+                if signed.startswith("/object/"):
+                    return f"{base_url}/storage/v1{signed}"
+                if signed.startswith("/storage/"):
+                    return f"{base_url}{signed}"
+                return signed
+            except StorageError:
+                raise
+            except Exception as exc:
+                logger.error("Supabase signed URL creation failed: %s", exc)
+                raise StorageError(f"Signed URL creation failed: {exc}")
+
+        return await asyncio.to_thread(_sign)

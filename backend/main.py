@@ -12,10 +12,20 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings
 from llm.base import LLMError, LLMValidationError
-from routers import auth, knowledge_base, meta, projects, scenes
+from routers import (
+    auth,
+    experiments,
+    knowledge_base,
+    meta,
+    personas,
+    projects,
+    public_surveys,
+    scenes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,17 +104,55 @@ async def llm_exception_handler(request: Request, exc: LLMError):
     )
 
 
+@app.exception_handler(SQLAlchemyError)
+async def sqlalchemy_exception_handler(request: Request, exc: SQLAlchemyError):
+    """Map database and schema mismatch errors to clear JSON responses (preserving CORS headers)."""
+    logger.exception("Database error during request %s %s: %s", request.method, request.url.path, exc)
+    err_str = str(exc)
+    if "UndefinedTableError" in err_str or "UndefinedColumnError" in err_str or "does not exist" in err_str:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "code": "schema_migration_required",
+                    "message": (
+                        "Database schema is out of sync with the application. "
+                        "Run backend/supabase/EMOTIONAL_MAPPING_SETUP.sql in Supabase."
+                    ),
+                }
+            },
+        )
+    if "ForeignKeyViolationError" in err_str:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
+                "error": {
+                    "code": "database_constraint_error",
+                    "message": "Referenced record does not exist or cannot be deleted while linked items exist.",
+                }
+            },
+        )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": {
+                "code": "database_error",
+                "message": "A database error occurred while processing the request.",
+            }
+        },
+    )
+
+
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception):
-    """Catch-all to guarantee unhandled exceptions return informative messages."""
+    """Catch-all to guarantee unhandled exceptions return clean JSON without exposing tracebacks."""
     logger.exception("Unhandled server exception: %s", exc)
-    error_msg = f"{type(exc).__name__}: {str(exc)}"
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "error": {
                 "code": "internal_server_error",
-                "message": error_msg,
+                "message": "An unexpected server error occurred. Check backend logs for details.",
             }
         },
     )
@@ -113,11 +161,19 @@ async def generic_exception_handler(request: Request, exc: Exception):
 # ── Routers (Mounted under /api/v1) ───────────────────────────────────────────
 api_v1 = APIRouter(prefix="/api/v1")
 
+# Module 1 Routers
 api_v1.include_router(auth.router)
 api_v1.include_router(meta.router)
 api_v1.include_router(projects.router)
 api_v1.include_router(scenes.router)
 api_v1.include_router(knowledge_base.router)
+
+# Module 2 Routers
+api_v1.include_router(personas.router)
+
+# Module 3 Routers
+api_v1.include_router(experiments.router)
+api_v1.include_router(public_surveys.router)
 
 app.include_router(api_v1)
 

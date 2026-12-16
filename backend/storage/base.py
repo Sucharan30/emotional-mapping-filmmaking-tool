@@ -72,3 +72,32 @@ class StorageProvider(ABC):
         Generates the public URL for a file without uploading it.
         """
         raise NotImplementedError
+
+    @abstractmethod
+    async def download_file(self, bucket: str, path: str) -> bytes:
+        """
+        Downloads a stored file's raw bytes from the storage bucket.
+
+        Args:
+            bucket: The storage bucket name.
+            path: The path/filename inside the bucket.
+
+        Returns:
+            Raw file contents as bytes.
+
+        Raises:
+            StorageError: If the download fails or returns empty content.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def create_signed_url(self, bucket: str, path: str, expires_in: int = 3600) -> str:
+        """
+        Generates a secure time-limited signed URL for private bucket access.
+
+        Args:
+            bucket: The storage bucket name.
+            path: The path/filename inside the bucket.
+            expires_in: Expiration lifetime in seconds (default: 3600).
+        """
+        raise NotImplementedError

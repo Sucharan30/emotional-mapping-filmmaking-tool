@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import List, Set
+from typing import List, Optional, Set
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,13 +50,14 @@ class InsufficientSceneDataError(Exception):
         self.message = message
 
 
-async def get_daily_generation_count(db: AsyncSession, user_id: uuid.UUID) -> int:
+async def get_daily_generation_count(db: AsyncSession, user_id: Optional[uuid.UUID]) -> int:
     """Returns the number of successful Shot Designer runs today (UTC)."""
     now_utc = datetime.now(timezone.utc)
     today_utc_start = datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=timezone.utc)
 
+    user_cond = AiUsage.user_id == user_id if user_id is not None else AiUsage.user_id.is_(None)
     query = select(func.count(AiUsage.id)).where(
-        AiUsage.user_id == user_id,
+        user_cond,
         AiUsage.feature == FEATURE_SHOT_DESIGNER,
         AiUsage.created_at >= today_utc_start,
     )
@@ -66,7 +67,7 @@ async def get_daily_generation_count(db: AsyncSession, user_id: uuid.UUID) -> in
 
 async def generate_shot_recommendations(
     db: AsyncSession,
-    user_id: uuid.UUID,
+    user_id: Optional[uuid.UUID],
     scene_id: int,
     llm: LLMProvider,
 ) -> List[ShotRecommendation]:

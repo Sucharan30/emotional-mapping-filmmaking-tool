@@ -1,13 +1,14 @@
 """
-routers/projects.py — Projects router.
+routers/projects.py — Projects router (Auth-free local mode compatible).
 """
 
 import uuid
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth import AuthUser, get_current_user
+from auth import AuthUser, get_optional_user
 from db import get_db
 from schemas import (
     PaginatedProjectsResponse,
@@ -16,6 +17,7 @@ from schemas import (
     ProjectUpdate,
 )
 from services import projects as projects_service
+from storage import StorageProvider, get_storage
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -23,21 +25,21 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     data: ProjectCreate,
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await projects_service.create_project(db, user.id, data)
+    return await projects_service.create_project(db, user.id if user else None, data)
 
 
 @router.get("", response_model=PaginatedProjectsResponse)
 async def list_projects(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     items, total = await projects_service.get_projects_for_user(
-        db, user.id, limit, offset
+        db, user.id if user else None, limit, offset
     )
     return PaginatedProjectsResponse(
         items=list(items), total=total, limit=limit, offset=offset
@@ -47,10 +49,10 @@ async def list_projects(
 @router.get("/{project_id}", response_model=ProjectResponse)
 async def get_project(
     project_id: uuid.UUID,
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await projects_service.get_project_by_id(db, project_id, user.id)
+    project = await projects_service.get_project_by_id(db, project_id, user.id if user else None)
     if not project:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -63,10 +65,10 @@ async def get_project(
 async def update_project(
     project_id: uuid.UUID,
     data: ProjectUpdate,
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await projects_service.update_project(db, project_id, user.id, data)
+    project = await projects_service.update_project(db, project_id, user.id if user else None, data)
     if not project:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -78,10 +80,13 @@ async def update_project(
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(
     project_id: uuid.UUID,
-    user: AuthUser = Depends(get_current_user),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
+    storage: StorageProvider = Depends(get_storage),
 ):
-    success = await projects_service.delete_project(db, project_id, user.id)
+    success = await projects_service.delete_project(
+        db, project_id, user.id if user else None, storage=storage
+    )
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
